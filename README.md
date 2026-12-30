@@ -1,5 +1,7 @@
 # SolarCare
 
+**[View the live SolarCare demo](https://solar-care-tan.vercel.app/)**
+
 A web app for solar maintenance teams in Lebanon. An installer can schedule recurring visits, a technician can record the work from a phone, and a customer can read the visit report without creating an account.
 
 **Project status** · Team prototype built by Hasan Atwi, Mhmd and Ismail. I worked with my teammates on application functionality and the frontend, including the interface design. We used AI coding tools throughout development. This repository is a standalone snapshot of our project.
