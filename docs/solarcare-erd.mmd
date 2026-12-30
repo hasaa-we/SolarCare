@@ -1,0 +1,125 @@
+erDiagram
+  Business ||--o{ user : employs
+  Business ||--o{ Customer : has
+  Business ||--o{ SolarSystem : has
+  Business ||--o{ MaintenancePlan : defines
+  Customer ||--o{ SolarSystem : owns
+  SolarSystem ||--o{ Subscription : "is covered by"
+  MaintenancePlan ||--o{ Subscription : "is sold as"
+  Subscription ||--o{ MaintenanceVisit : generates
+  user |o--o{ MaintenanceVisit : "assigned technician"
+  MaintenanceVisit ||--o{ ChecklistResult : has
+  MaintenanceVisit ||--o{ VisitPhoto : has
+  MaintenanceVisit ||--o{ VisitReport : has
+  user ||--o{ session : has
+  user ||--o{ account : has
+
+  Business {
+    string id PK
+    string name
+    string email
+    string phone
+    datetime createdAt
+  }
+  user {
+    string id PK
+    string name
+    string email UK
+    enum role "OWNER or TECHNICIAN"
+    string businessId FK
+  }
+  session {
+    string id PK
+    string token UK
+    datetime expiresAt
+    string userId FK
+  }
+  account {
+    string id PK
+    string providerId
+    string password "hashed"
+    string userId FK
+  }
+  Customer {
+    string id PK
+    string businessId FK
+    string name
+    string phone
+    string address
+  }
+  SolarSystem {
+    string id PK
+    string businessId FK
+    string customerId FK
+    string panelBrand
+    enum panelType
+    int panelCount
+    int panelWattage
+    string inverterBrand
+    enum inverterType
+    int inverterPowerWatts
+    string batteryBrand
+    enum batteryType
+    int batteryCount
+    int batteryVoltage
+    int batteryCapacityAh
+    date installedAt
+  }
+  MaintenancePlan {
+    string id PK
+    string businessId FK
+    string name
+    decimal price
+    int intervalMonths
+    int durationMonths
+  }
+  Subscription {
+    string id PK
+    string businessId FK
+    string solarSystemId FK
+    string planId FK
+    date startDate
+    date endDate
+    decimal priceSnapshot
+    enum status
+  }
+  MaintenanceVisit {
+    string id PK
+    string businessId FK
+    string subscriptionId FK
+    int sequenceNumber "unique with subscriptionId"
+    date dueDate
+    enum status
+    string technicianId FK
+    datetime completedAt
+  }
+  ChecklistResult {
+    string id PK
+    string businessId FK
+    string visitId FK
+    string itemKey "unique with visitId"
+    enum status
+    string notes
+  }
+  VisitPhoto {
+    string id PK
+    string businessId FK
+    string visitId FK
+    string storageKey UK
+    string contentType
+    int sizeBytes
+  }
+  VisitReport {
+    string id PK
+    string businessId FK
+    string visitId FK
+    int version
+    string tokenHash UK
+    datetime expiresAt
+    datetime revokedAt
+  }
+  verification {
+    string id PK
+    string identifier
+    datetime expiresAt
+  }

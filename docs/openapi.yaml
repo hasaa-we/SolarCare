@@ -1,0 +1,1248 @@
+openapi: 3.1.0
+info:
+  title: SolarCare API
+  version: 1.0.0
+  summary: Maintenance plans and field visits for residential solar installers.
+  description: |
+    The HTTP contract of the SolarCare backend (Next.js route handlers).
+
+    **How to read it**
+    - REST success answers are `{ "data": ... }`; REST failures are `{ "error": { "code", "message" } }`.
+      The optional MCP endpoint uses its standard JSON-RPC/SSE protocol and OAuth discovery uses standard metadata.
+    - The business of the caller always comes from the **server session**, never from the request.
+      No endpoint accepts a `businessId`.
+    - A foreign id (another business's data, or another technician's visit) answers **404**, never 403,
+      so the existence of other businesses' data is not revealed. 403 only means "wrong role".
+    - Calendar dates are `YYYY-MM-DD` strings. Timestamps are ISO 8601. Prices are plain numbers.
+    - The code is the source of truth; this file is written from `docs/backend-api.md` and is kept in
+      sync in the same pull request as any endpoint change.
+servers:
+  - url: http://localhost:3000
+    description: Local development
+  - url: https://{host}
+    description: Deployed application (Vercel)
+    variables:
+      host:
+        default: your-app.vercel.app
+tags:
+  - name: Auth
+  - name: Customers
+  - name: Systems
+  - name: Plans
+  - name: Subscriptions
+  - name: Technicians
+  - name: Visits
+  - name: Photos
+  - name: Reports
+  - name: Public report
+  - name: Overview
+  - name: ChatGPT MCP
+security:
+  - cookieAuth: []
+
+paths:
+  /api/mcp:
+    post:
+      tags: [ChatGPT MCP]
+      operationId: readOnlyMcp
+      summary: Read permitted SolarCare records through MCP
+      description: |
+        Disabled (404) unless SOLARCARE_MCP_ENABLED=true, after the OAuth migration.
+        Stateless MCP over HTTP, including stateless compatibility for 2025 clients.
+        The SDK validates the negotiated protocol and publishes tool schemas.
+        Anonymous initialization and tool discovery are allowed. Every tool requires OAuth;
+        an anonymous tool call returns isError and _meta["mcp/www_authenticate"] without reading data.
+        Supplied credentials are always verified; invalid credentials never fall back to anonymous access.
+        Tools: solarcare_profile, solarcare_search, solarcare_get_record,
+        solarcare_overview and solarcare_renewals. All are read-only.
+        Owners read only their company; technicians can search/fetch only their assigned visible visits.
+        Token subject resolves to current database membership; no businessId is accepted in tool arguments.
+        Search pages contain at most 25 results. No passwords, auth tokens, report tokens or storage keys are returned.
+        See docs/chatgpt-mcp.md for the exact tools, filters, consent and activation procedure.
+      security:
+        - {}
+        - mcpOAuth: ["solarcare:read"]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: MCP request or notification, validated by the official MCP SDK for the negotiated revision.
+              additionalProperties: true
+      responses:
+        "200":
+          description: MCP response, Cache-Control no-store. Anonymous tool calls carry an OAuth challenge; permission/not-found errors use isError with a sanitized error code.
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+            text/event-stream:
+              schema: { type: string }
+        "202": { description: MCP notification acknowledged }
+        "400": { description: Invalid MCP request or arguments }
+        "401":
+          description: Supplied token is invalid/expired, or current workspace membership no longer matches
+          headers:
+            WWW-Authenticate:
+              schema: { type: string }
+              description: Bearer challenge with the RFC 9728 resource_metadata URL
+        "403": { description: Disallowed Origin or insufficient OAuth scope; scope failures include WWW-Authenticate }
+        "404": { description: MCP feature disabled }
+        "413": { description: Request exceeds 65536 bytes }
+        "503": { description: Record/auth infrastructure temporarily unavailable }
+    get:
+      tags: [ChatGPT MCP]
+      operationId: mcpAuthChallenge
+      summary: OAuth discovery challenge; authenticated GET is not supported
+      security:
+        - mcpOAuth: ["solarcare:read"]
+      responses:
+        "401": { description: OAuth challenge with resource_metadata }
+        "403": { description: Origin or scope rejected }
+        "404": { description: MCP feature disabled }
+        "405": { description: No persistent MCP sessions; use POST }
+    options:
+      tags: [ChatGPT MCP]
+      operationId: mcpPreflight
+      summary: Preflight for the configured SolarCare origin and chatgpt.com
+      security: []
+      responses:
+        "204": { description: Allowed preflight, no credentials exposed }
+        "403": { description: Origin not allowed }
+        "404": { description: MCP feature disabled }
+  /.well-known/oauth-protected-resource/api/mcp:
+    get:
+      tags: [ChatGPT MCP]
+      summary: OAuth protected-resource metadata (RFC 9728)
+      security: []
+      responses:
+        "200":
+          description: Canonical MCP resource, issuer and read scope; CORS public metadata only
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [resource, authorization_servers]
+                properties:
+                  resource: { type: string, format: uri }
+                  authorization_servers: { type: array, items: { type: string, format: uri } }
+                  scopes_supported: { type: array, items: { type: string } }
+                additionalProperties: true
+        "404": { description: MCP feature disabled }
+  /.well-known/oauth-protected-resource:
+    $ref: "#/paths/~1.well-known~1oauth-protected-resource~1api~1mcp"
+  /.well-known/oauth-authorization-server/api/auth:
+    get:
+      tags: [ChatGPT MCP]
+      summary: OAuth authorization-server discovery (RFC 8414)
+      description: Advertises issuer, PKCE S256, CIMD, authorization/token/revocation endpoints. Anonymous DCR is disabled.
+      security: []
+      responses:
+        "200":
+          description: Better Auth's standard OAuth metadata
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404": { description: MCP feature disabled }
+  /.well-known/oauth-authorization-server:
+    $ref: "#/paths/~1.well-known~1oauth-authorization-server~1api~1auth"
+  /.well-known/openid-configuration/api/auth:
+    get:
+      tags: [ChatGPT MCP]
+      summary: OpenID Connect discovery
+      security: []
+      responses:
+        "200":
+          description: Better Auth's standard OIDC metadata
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "404": { description: MCP feature disabled }
+  /.well-known/openid-configuration:
+    $ref: "#/paths/~1.well-known~1openid-configuration~1api~1auth"
+  /api/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Register a company and its owner
+      description: Creates the Business and its OWNER in one step (rolled back if anything fails). The client then signs in with `/api/auth/sign-in/email`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterInput" }
+      responses:
+        "201":
+          description: Account and company created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [businessId]
+                    properties:
+                      businessId: { type: string }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "409": { $ref: "#/components/responses/EmailTaken" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
+  /api/auth/sign-in/email:
+    post:
+      tags: [Auth]
+      operationId: signIn
+      summary: Sign in (Better Auth)
+      description: "Handled by Better Auth. Sets a signed, HTTP-only session cookie (about 7 days). The answer shape is Better Auth's own, not the `{ data }` envelope. `POST /api/auth/sign-up/email` is blocked (404): accounts are created only by `/api/register` and `/api/technicians`."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: Signed in. The session cookie is set.
+          headers:
+            Set-Cookie: { schema: { type: string } }
+        "401":
+          description: Wrong email or password
+
+  /api/auth/get-session:
+    get:
+      tags: [Auth]
+      operationId: getSession
+      summary: Read the current session (Better Auth)
+      responses:
+        "200":
+          description: The session and the user (including `role` and `businessId`), or null when not signed in
+
+  /api/auth/sign-out:
+    post:
+      tags: [Auth]
+      operationId: signOut
+      summary: Sign out (Better Auth)
+      responses:
+        "200":
+          description: Signed out
+
+  /api/customers:
+    get:
+      tags: [Customers]
+      operationId: listCustomers
+      summary: List the owner's customers (newest first)
+      responses:
+        "200": { $ref: "#/components/responses/CustomerList" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Customers]
+      operationId: createCustomer
+      summary: Create a customer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CustomerInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/customers/{id}:
+    get:
+      tags: [Customers]
+      operationId: getCustomer
+      summary: One customer
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: The customer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/systems:
+    get:
+      tags: [Systems]
+      operationId: listSystems
+      summary: List solar systems, optionally for one customer
+      parameters:
+        - name: customerId
+          in: query
+          required: false
+          description: Only the systems of this customer. A customer of another business gives an empty list.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Systems, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/System" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Systems]
+      operationId: createSystem
+      summary: Register an installed solar system for one of the owner's customers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SystemInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/System" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/plans:
+    get:
+      tags: [Plans]
+      operationId: listPlans
+      summary: List maintenance plans
+      responses:
+        "200":
+          description: Plans, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Plan" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Plans]
+      operationId: createPlan
+      summary: Create a maintenance plan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Plan" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/subscriptions:
+    get:
+      tags: [Subscriptions]
+      operationId: listSubscriptions
+      summary: List subscriptions, optionally for one system
+      parameters:
+        - name: solarSystemId
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Subscriptions, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Subscription" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Subscriptions]
+      operationId: sellPlan
+      summary: Sell a plan to a system and generate its visits
+      description: |
+        Creates the subscription and all its visits in **one transaction**.
+        - The system and the plan must belong to the owner's business (404 otherwise).
+        - `priceSnapshot` stores the plan's price at this moment; later price changes never touch it.
+        - The first visit is one interval after `startDate`; the plan ends at `startDate` + `durationMonths`;
+          every date is computed from the original start date (so 30 Nov every 3 months gives 28 Feb, 30 May, 30 Aug, 30 Nov).
+        - A plan may not overlap another plan of the same system (409). A renewal that starts on the day the
+          old plan ends is allowed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SellPlanInput" }
+      responses:
+        "201":
+          description: Sold. The subscription and the generated visits.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [subscription, visits]
+                    properties:
+                      subscription: { $ref: "#/components/schemas/Subscription" }
+                      visits:
+                        type: array
+                        items: { $ref: "#/components/schemas/Visit" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/AlreadySubscribed" }
+
+  /api/technicians:
+    get:
+      tags: [Technicians]
+      operationId: listTechnicians
+      summary: List the owner's technicians
+      responses:
+        "200":
+          description: Technicians (by name)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Technician" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Technicians]
+      operationId: createTechnician
+      summary: Create a technician account in the owner's business
+      description: Better Auth creates the account (no sign-in happens, so the owner stays signed in), then the server sets the role `TECHNICIAN` and the owner's business. The owner chooses the temporary password and shares it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TechnicianInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Technician" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/EmailTaken" }
+
+  /api/visits:
+    get:
+      tags: [Visits]
+      operationId: listVisits
+      summary: List visits (soonest first)
+      description: Owners get every visit of their business. Technicians only get the visits assigned to them.
+      parameters:
+        - name: assignedToMe
+          in: query
+          required: false
+          schema: { type: string, enum: ["true", "false"] }
+      responses:
+        "200":
+          description: Visits
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Visit" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/visits/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Visits]
+      operationId: getVisit
+      summary: One visit (a technician only if it is assigned to them)
+      responses:
+        "200": { $ref: "#/components/responses/VisitOk" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Visits]
+      operationId: assignVisit
+      summary: Assign (or reassign) a technician
+      description: Allowed while the visit is SCHEDULED or ASSIGNED. The technician must be a TECHNICIAN of the same business. The visit becomes ASSIGNED.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssignVisitInput" }
+      responses:
+        "200": { $ref: "#/components/responses/VisitOk" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/InvalidTransition" }
+
+  /api/visits/{id}/start:
+    post:
+      tags: [Visits]
+      operationId: startVisit
+      summary: The assigned technician starts the visit (ASSIGNED to IN_PROGRESS)
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200": { $ref: "#/components/responses/VisitOk" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/InvalidTransition" }
+
+  /api/visits/{id}/complete:
+    post:
+      tags: [Visits]
+      operationId: completeVisit
+      summary: Save the checklist and findings and complete the visit (IN_PROGRESS to COMPLETED)
+      description: Saves the 8 checklist answers, the summary, the recommendations and the COMPLETED status in **one transaction** (a visit is never half-saved). This replaces the separate checklist endpoint of the first plan.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CompleteVisitInput" }
+      responses:
+        "200": { $ref: "#/components/responses/VisitOk" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/InvalidTransition" }
+
+  /api/visits/{id}/photos:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Photos]
+      operationId: listVisitPhotos
+      summary: The photos of a visit (owner, or the visit's own technician)
+      responses:
+        "200":
+          description: Photos, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Photo" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Photos]
+      operationId: uploadVisitPhoto
+      summary: The assigned technician uploads ONE photo
+      description: |
+        The visit must be IN_PROGRESS. The server reads the real file type from the first bytes (JPEG, PNG or WebP),
+        refuses files over 2 MB (the browser shrinks photos first) and allows at most 6 photos per visit.
+        The file is stored in a private bucket under a random key.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "201":
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Photo" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The visit is not in progress (`INVALID_TRANSITION`) or the limit of 6 photos is reached (`PHOTO_LIMIT_REACHED`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /api/photos/{id}:
+    get:
+      tags: [Photos]
+      operationId: getPhoto
+      summary: The picture itself (signed-in users who may see it)
+      description: "Photos are private in storage. This route is the only way to read them: the owner of the business, or the technician of that visit."
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: The image
+          content:
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/visits/{id}/report:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [Reports]
+      operationId: listReports
+      summary: The owner's list of report links for a visit (newest first, never the tokens)
+      responses:
+        "200":
+          description: Links
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ReportVersion" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Reports]
+      operationId: createReport
+      summary: Create a new report link for a COMPLETED visit
+      description: |
+        The token is 256 random bits and is returned **once**, inside `url`. Only its SHA-256 hash is stored,
+        so an old link cannot be shown again. The link expires after 30 days. The report freezes the findings
+        as they are now (later edits do not change what the customer was sent).
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ReportLink" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The visit is not completed (`VISIT_NOT_COMPLETED`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /api/reports/{id}/revoke:
+    post:
+      tags: [Reports]
+      operationId: revokeReport
+      summary: Switch a report link off
+      description: Switching off an already revoked link is fine and returns the same result.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: The link, now revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ReportVersion" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/public/reports/{token}:
+    get:
+      tags: [Public report]
+      operationId: getPublicReport
+      summary: What the CUSTOMER sees (no sign-in)
+      description: |
+        The unguessable token in the URL is the only permission. An unknown, malformed, expired or revoked
+        link all answer the same 404, so nobody can learn which links exist. The answer contains no ids,
+        is never cached (`Cache-Control: no-store`), and the public page sends `no-referrer` and `noindex`.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Token"
+      responses:
+        "200":
+          description: The report
+          headers:
+            Cache-Control: { schema: { type: string, example: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PublicReport" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/public/reports/{token}/photos/{photoId}:
+    get:
+      tags: [Public report]
+      operationId: getPublicReportPhoto
+      summary: One picture of a report (no sign-in)
+      description: Served only while the report link in the URL is valid and only for a photo of that report's visit. A revoked link stops its photos too.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Token"
+        - name: photoId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The image
+          content:
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/renewals:
+    get:
+      tags: [Overview]
+      operationId: listRenewals
+      summary: Plans that end within 60 days, or already ended
+      description: Due-soon plans come first (soonest first), then expired plans (most recently ended first). A plan that was already renewed (the system has a plan that ends later) is not listed. "Expired" is derived from `endDate`; no background job changes the status.
+      responses:
+        "200":
+          description: Renewals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Renewal" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/dashboard:
+    get:
+      tags: [Overview]
+      operationId: getDashboard
+      summary: The owner's overview numbers
+      responses:
+        "200":
+          description: Numbers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/DashboardStats" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+components:
+  securitySchemes:
+    mcpOAuth:
+      type: oauth2
+      description: Optional read-only ChatGPT MCP connection, using CIMD and authorization-code PKCE. No app-level OpenAI API key.
+      flows:
+        authorizationCode:
+          authorizationUrl: /api/auth/oauth2/authorize
+          tokenUrl: /api/auth/oauth2/token
+          refreshUrl: /api/auth/oauth2/token
+          scopes:
+            "solarcare:read": Read records permitted by the staff account's current role and workspace
+            openid: Identify the connected account
+            profile: Display the staff profile
+            offline_access: Refresh the read grant
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: better-auth.session_token
+      description: The signed, HTTP-only session cookie that Better Auth sets at sign-in. On HTTPS the name has the prefix `__Secure-`. The role and the business are read from the session on the server.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      description: A cuid. Always combined with the caller's business on the server.
+      schema: { type: string, minLength: 1, maxLength: 100 }
+    Token:
+      name: token
+      in: path
+      required: true
+      description: The secret report token (43 characters, base64url).
+      schema: { type: string, minLength: 20, maxLength: 100, pattern: "^[A-Za-z0-9_-]+$" }
+
+  responses:
+    ValidationError:
+      description: Invalid body, query or id. Only the first problem is returned.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example: { error: { code: VALIDATION_ERROR, message: Enter a plan name } }
+    Unauthenticated:
+      description: Not signed in (or the user has no business)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example: { error: { code: UNAUTHENTICATED, message: Please sign in } }
+    Forbidden:
+      description: Signed in, but the role may not do this
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example: { error: { code: FORBIDDEN, message: Only the business owner can do this } }
+    NotFound:
+      description: Does not exist, or belongs to another business, or is another technician's visit. All three answer the same way.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example: { error: { code: NOT_FOUND, message: Customer not found } }
+    EmailTaken:
+      description: An account with this email already exists
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example: { error: { code: EMAIL_TAKEN, message: An account with this email already exists } }
+    AlreadySubscribed:
+      description: The system already has a plan for those dates
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example: { error: { code: ALREADY_SUBSCRIBED, message: This system already has a plan for those dates } }
+    InvalidTransition:
+      description: The visit is not in a state that allows this change (for example completing a visit that was never started)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example: { error: { code: INVALID_TRANSITION, message: Start the visit before completing it } }
+    InternalError:
+      description: Unexpected error. The details stay in the server log.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example: { error: { code: INTERNAL_ERROR, message: Something went wrong } }
+    CustomerList:
+      description: Customers, newest first
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: array
+                items: { $ref: "#/components/schemas/Customer" }
+    VisitOk:
+      description: The visit
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/Visit" }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - VALIDATION_ERROR
+                - REGISTRATION_FAILED
+                - TECHNICIAN_CREATION_FAILED
+                - UNAUTHENTICATED
+                - FORBIDDEN
+                - NOT_FOUND
+                - EMAIL_TAKEN
+                - ALREADY_SUBSCRIBED
+                - INVALID_TRANSITION
+                - VISIT_NOT_COMPLETED
+                - PHOTO_LIMIT_REACHED
+                - INTERNAL_ERROR
+            message: { type: string }
+
+    RegisterInput:
+      type: object
+      required: [businessName, name, email, password]
+      properties:
+        businessName: { type: string, minLength: 2, maxLength: 100 }
+        name: { type: string, minLength: 2, maxLength: 100, description: The owner's full name }
+        email: { type: string, format: email, description: Stored in lower case }
+        password: { type: string, minLength: 8, maxLength: 128 }
+        businessPhone: { type: string, maxLength: 30 }
+
+    Customer:
+      type: object
+      required: [id, name, phone, address, createdAt, systemCount]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        phone: { type: string }
+        address: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        systemCount: { type: integer, minimum: 0 }
+    CustomerEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Customer" }
+    CustomerInput:
+      type: object
+      required: [name, phone]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100 }
+        phone: { type: string, minLength: 6, maxLength: 30, pattern: "^[+0-9\\s()-]+$" }
+        address: { type: string, maxLength: 200 }
+
+    PanelType: { type: string, enum: [MONOCRYSTALLINE, POLYCRYSTALLINE, THIN_FILM, OTHER] }
+    InverterType: { type: string, enum: [HYBRID, ON_GRID, OFF_GRID, OTHER] }
+    BatteryType: { type: string, enum: [LITHIUM, LEAD_ACID, GEL, AGM, OTHER] }
+
+    System:
+      type: object
+      required: [id, customerId, customerName, inverterCount, batteryCount, installedAt, createdAt]
+      properties:
+        id: { type: string }
+        customerId: { type: string }
+        customerName: { type: string }
+        panelBrand: { type: [string, "null"] }
+        panelModel: { type: [string, "null"] }
+        panelType: { oneOf: [{ $ref: "#/components/schemas/PanelType" }, { type: "null" }] }
+        panelCount: { type: [integer, "null"] }
+        panelWattage: { type: [integer, "null"], description: Watts per panel }
+        inverterBrand: { type: [string, "null"] }
+        inverterModel: { type: [string, "null"] }
+        inverterType: { oneOf: [{ $ref: "#/components/schemas/InverterType" }, { type: "null" }] }
+        inverterPowerWatts: { type: [integer, "null"] }
+        inverterCount: { type: integer }
+        batteryBrand: { type: [string, "null"] }
+        batteryModel: { type: [string, "null"] }
+        batteryType: { oneOf: [{ $ref: "#/components/schemas/BatteryType" }, { type: "null" }] }
+        batteryCount: { type: integer }
+        batteryVoltage: { type: [integer, "null"], description: Volts per battery }
+        batteryCapacityAh: { type: [integer, "null"], description: Amp-hours per battery }
+        installedAt: { type: string, format: date }
+        notes: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+    SystemInput:
+      type: object
+      required: [customerId, inverterCount, batteryCount, installedAt]
+      properties:
+        customerId: { type: string, minLength: 1, description: Must be a customer of the caller's business (404 otherwise) }
+        panelBrand: { type: string, maxLength: 100 }
+        panelModel: { type: string, maxLength: 100 }
+        panelType: { $ref: "#/components/schemas/PanelType" }
+        panelCount: { type: integer, minimum: 1, maximum: 2000 }
+        panelWattage: { type: integer, minimum: 50, maximum: 1000 }
+        inverterBrand: { type: string, maxLength: 100 }
+        inverterModel: { type: string, maxLength: 100 }
+        inverterType: { $ref: "#/components/schemas/InverterType" }
+        inverterPowerWatts: { type: integer, minimum: 300, maximum: 100000 }
+        inverterCount: { type: integer, minimum: 1, maximum: 20 }
+        batteryBrand: { type: string, maxLength: 100 }
+        batteryModel: { type: string, maxLength: 100 }
+        batteryType: { $ref: "#/components/schemas/BatteryType" }
+        batteryCount: { type: integer, minimum: 0, maximum: 100 }
+        batteryVoltage: { type: integer, minimum: 2, maximum: 1000 }
+        batteryCapacityAh: { type: integer, minimum: 1, maximum: 20000 }
+        installedAt: { type: string, format: date }
+        notes: { type: string, maxLength: 1000 }
+
+    Plan:
+      type: object
+      required: [id, name, price, currency, intervalMonths, durationMonths, createdAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        price: { type: number, description: "The database Decimal, converted to a plain number" }
+        currency: { type: string, enum: [USD, LBP] }
+        intervalMonths: { type: integer }
+        durationMonths: { type: integer }
+        createdAt: { type: string, format: date-time }
+    PlanInput:
+      type: object
+      required: [name, price, currency, intervalMonths, durationMonths]
+      description: "`durationMonths` must be at least `intervalMonths`."
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100 }
+        price: { type: number, minimum: 0, maximum: 99999999 }
+        currency: { type: string, enum: [USD, LBP] }
+        intervalMonths: { type: integer, minimum: 1, maximum: 12, description: Months between visits }
+        durationMonths: { type: integer, minimum: 1, maximum: 60, description: Total length of the plan in months }
+
+    Subscription:
+      type: object
+      required: [id, solarSystemId, customerName, planId, planName, startDate, endDate, priceSnapshot, currency, status, visitCount]
+      properties:
+        id: { type: string }
+        solarSystemId: { type: string }
+        customerName: { type: string }
+        planId: { type: string }
+        planName: { type: string }
+        startDate: { type: string, format: date }
+        endDate: { type: string, format: date }
+        priceSnapshot: { type: number, description: The plan's price at the time of the sale }
+        currency: { type: string }
+        status: { type: string, enum: [ACTIVE, EXPIRED, CANCELED] }
+        visitCount: { type: integer }
+    SellPlanInput:
+      type: object
+      required: [solarSystemId, planId, startDate]
+      properties:
+        solarSystemId: { type: string, minLength: 1 }
+        planId: { type: string, minLength: 1 }
+        startDate: { type: string, format: date }
+
+    Technician:
+      type: object
+      required: [id, name, email]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+    TechnicianInput:
+      type: object
+      required: [name, email, password]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100 }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 128, description: A temporary password the owner shares with the technician }
+
+    VisitStatus: { type: string, enum: [SCHEDULED, ASSIGNED, IN_PROGRESS, COMPLETED, CANCELED] }
+    ChecklistItemKey:
+      type: string
+      enum:
+        - panels_cleaned
+        - panels_condition
+        - mounting_secure
+        - wiring_connections
+        - inverter_status
+        - battery_voltage
+        - battery_terminals
+        - earthing_breakers
+    ChecklistStatus: { type: string, enum: [OK, ISSUE, NOT_APPLICABLE] }
+
+    Visit:
+      type: object
+      required: [id, subscriptionId, customerId, customerName, customerPhone, planName, sequenceNumber, totalVisits, dueDate, status]
+      properties:
+        id: { type: string }
+        subscriptionId: { type: string }
+        customerId: { type: string }
+        customerName: { type: string }
+        customerPhone: { type: string }
+        customerAddress: { type: [string, "null"] }
+        planName: { type: string }
+        sequenceNumber: { type: integer, description: "1, 2, 3... within the subscription" }
+        totalVisits: { type: integer, description: Visits in the whole plan }
+        dueDate: { type: string, format: date }
+        status: { $ref: "#/components/schemas/VisitStatus" }
+        technicianId: { type: [string, "null"] }
+        technicianName: { type: [string, "null"] }
+        startedAt: { type: [string, "null"], format: date-time }
+        completedAt: { type: [string, "null"], format: date-time }
+        summary: { type: [string, "null"], description: "The technician's findings, set when completed" }
+    AssignVisitInput:
+      type: object
+      required: [technicianId]
+      properties:
+        technicianId: { type: string, minLength: 1 }
+    CompleteVisitInput:
+      type: object
+      required: [results, summary]
+      properties:
+        results:
+          type: array
+          minItems: 8
+          maxItems: 8
+          description: Exactly one answer for each of the 8 checklist items. An item can be answered once. `ISSUE` needs a note.
+          items:
+            type: object
+            required: [itemKey, status]
+            properties:
+              itemKey: { $ref: "#/components/schemas/ChecklistItemKey" }
+              status: { $ref: "#/components/schemas/ChecklistStatus" }
+              notes: { type: string, maxLength: 500 }
+        summary: { type: string, minLength: 1, maxLength: 1000 }
+        recommendations: { type: string, maxLength: 1000 }
+
+    Photo:
+      type: object
+      required: [id, visitId, url, contentType, sizeBytes, createdAt]
+      properties:
+        id: { type: string }
+        visitId: { type: string }
+        url: { type: string, description: 'An authorized route such as /api/photos/<id>, never a storage address' }
+        contentType: { type: string, enum: [image/jpeg, image/png, image/webp] }
+        sizeBytes: { type: integer }
+        createdAt: { type: string, format: date-time }
+
+    ReportLink:
+      type: object
+      required: [reportId, version, url, expiresAt]
+      properties:
+        reportId: { type: string }
+        version: { type: integer, description: A visit can have several links }
+        url: { type: string, description: 'A path like /reports/<token>. Shown only once.' }
+        expiresAt: { type: string, format: date-time }
+    ReportVersion:
+      type: object
+      required: [id, version, createdAt, expiresAt, revokedAt]
+      properties:
+        id: { type: string }
+        version: { type: integer }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        revokedAt: { type: [string, "null"], format: date-time }
+    PublicReport:
+      type: object
+      description: What the customer sees. No ids and nothing internal.
+      required: [businessName, customerName, planName, sequenceNumber, totalVisits, completedAt, summary, checklist, photos]
+      properties:
+        businessName: { type: string }
+        businessPhone: { type: [string, "null"] }
+        customerName: { type: string }
+        planName: { type: string }
+        sequenceNumber: { type: integer }
+        totalVisits: { type: integer }
+        completedAt: { type: string, format: date-time }
+        technicianName: { type: [string, "null"] }
+        summary: { type: string }
+        recommendations: { type: [string, "null"] }
+        checklist:
+          type: array
+          items:
+            type: object
+            required: [itemKey, status]
+            properties:
+              itemKey: { $ref: "#/components/schemas/ChecklistItemKey" }
+              status: { $ref: "#/components/schemas/ChecklistStatus" }
+              notes: { type: [string, "null"] }
+        photos:
+          type: array
+          items:
+            type: object
+            required: [id, url]
+            properties:
+              id: { type: string }
+              url: { type: string, description: 'The public photo route of this report, such as /api/public/reports/<token>/photos/<id>' }
+
+    Renewal:
+      type: object
+      required: [subscriptionId, solarSystemId, customerId, customerName, customerPhone, planName, endDate, daysLeft, priceSnapshot, currency, state]
+      properties:
+        subscriptionId: { type: string }
+        solarSystemId: { type: string }
+        customerId: { type: string }
+        customerName: { type: string }
+        customerPhone: { type: string }
+        planName: { type: string }
+        endDate: { type: string, format: date }
+        daysLeft: { type: integer, description: Negative when the plan has already ended }
+        priceSnapshot: { type: number }
+        currency: { type: string }
+        state: { type: string, enum: [DUE_SOON, EXPIRED] }
+
+    DashboardStats:
+      type: object
+      required: [customers, systems, activePlans, plansSoldThisMonth, visitsBooked, visitsCompleted, visitsOverdue, renewalsDueSoon, renewalsExpired, monthlyRecurringRevenue]
+      properties:
+        customers: { type: integer }
+        systems: { type: integer }
+        activePlans: { type: integer, description: Plans that are ACTIVE and running today }
+        plansSoldThisMonth: { type: integer }
+        visitsBooked: { type: integer, description: "Every visit generated by a plan, except canceled ones" }
+        visitsCompleted: { type: integer }
+        visitsOverdue: { type: integer, description: Due date passed and not completed }
+        renewalsDueSoon: { type: integer }
+        renewalsExpired: { type: integer }
+        monthlyRecurringRevenue:
+          type: array
+          description: One line PER CURRENCY (USD and LBP are never added together). Each running plan counts priceSnapshot divided by its length in months.
+          items:
+            type: object
+            required: [currency, amount]
+            properties:
+              currency: { type: string }
+              amount: { type: number }

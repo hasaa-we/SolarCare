@@ -1,0 +1,71 @@
+name: CI
+
+# Runs on every pull request, and on every push to main.
+# To BLOCK merging when it fails: GitHub, Settings, Branches, add a rule for "main",
+# turn on "Require status checks to pass" and select "Lint, types, unit tests, build"
+# and "Integration tests".
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Dummy values: the build only needs these to EXIST. CI never uses a real secret.
+  DATABASE_URL: postgresql://postgres:postgres@localhost:5432/solarcare_ci
+  DIRECT_URL: postgresql://postgres:postgres@localhost:5432/solarcare_ci
+  BETTER_AUTH_SECRET: ci-only-secret-used-nowhere-else-0123456789abcdef
+  BETTER_AUTH_URL: http://localhost:3000
+
+jobs:
+  check:
+    name: Lint, types, unit tests, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci # fails if package-lock.json and package.json disagree
+      - run: npx prisma generate
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  integration:
+    name: Integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: solarcare_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # A brand new, empty database that exists only for this run
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/solarcare_test
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/solarcare_test
+      DIRECT_URL: postgresql://postgres:postgres@localhost:5432/solarcare_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npx prisma migrate deploy # builds the schema from the committed migrations
+      - run: npm run test:integration

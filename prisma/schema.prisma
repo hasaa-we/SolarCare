@@ -1,0 +1,521 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  OWNER
+  TECHNICIAN
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  EXPIRED
+  CANCELED
+}
+
+enum VisitStatus {
+  SCHEDULED
+  ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELED
+}
+
+enum ChecklistStatus {
+  OK
+  ISSUE
+  NOT_APPLICABLE
+}
+
+enum PanelType {
+  MONOCRYSTALLINE
+  POLYCRYSTALLINE
+  THIN_FILM
+  OTHER
+}
+
+enum InverterType {
+  HYBRID
+  ON_GRID
+  OFF_GRID
+  OTHER
+}
+
+enum BatteryType {
+  LITHIUM
+  LEAD_ACID
+  GEL
+  AGM
+  OTHER
+}
+
+// ---------- Better Auth tables ----------
+model User {
+  id            String             @id
+  name          String
+  email         String             @unique
+  emailVerified Boolean            @default(false)
+  image         String?
+  visits        MaintenanceVisit[] @relation("TechnicianVisits")
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  // SolarCare fields (least privilege by default; registration sets OWNER explicitly)
+  role       Role      @default(TECHNICIAN)
+  businessId String?
+  business   Business? @relation(fields: [businessId], references: [id], onDelete: Restrict)
+
+  sessions           Session[]
+  accounts           Account[]
+  oauthClients       OauthClient[]
+  oauthAccessTokens  OauthAccessToken[]
+  oauthRefreshTokens OauthRefreshToken[]
+  oauthConsents      OauthConsent[]
+
+  @@index([businessId])
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  oauthAccessTokens  OauthAccessToken[]
+  oauthRefreshTokens OauthRefreshToken[]
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+// ---------- SolarCare tables ----------
+model Business {
+  id        String   @id @default(cuid())
+  name      String
+  email     String
+  phone     String?
+  createdAt DateTime @default(now())
+
+  users            User[]
+  customers        Customer[]
+  systems          SolarSystem[]
+  plans            MaintenancePlan[]
+  subscriptions    Subscription[]
+  visits           MaintenanceVisit[]
+  checklistResults ChecklistResult[]
+  photos           VisitPhoto[]
+  reports          VisitReport[]
+}
+
+model Customer {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  name       String
+  phone      String
+  address    String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  systems SolarSystem[]
+
+  @@unique([id, businessId]) // lets SolarSystem prove its customer is in the same business
+  @@index([businessId])
+}
+
+model SolarSystem {
+  id         String   @id @default(cuid())
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  customerId String
+  // Composite key: the database itself rejects a customer from another business
+  customer   Customer @relation(fields: [customerId, businessId], references: [id, businessId], onDelete: Restrict)
+
+  // Panels
+  panelBrand   String?
+  panelModel   String?
+  panelType    PanelType?
+  panelCount   Int?
+  panelWattage Int? // watts per panel
+
+  // Inverter
+  inverterBrand      String?
+  inverterModel      String?
+  inverterType       InverterType?
+  inverterPowerWatts Int? // rated power, for example 5000
+  inverterCount      Int           @default(1)
+
+  // Batteries
+  batteryBrand      String?
+  batteryModel      String?
+  batteryType       BatteryType?
+  batteryCount      Int          @default(0)
+  batteryVoltage    Int? // volts per battery
+  batteryCapacityAh Int? // amp-hours per battery
+
+  installedAt DateTime @db.Date
+  notes       String?
+  monitoring  MonitoringConnection?
+
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  subscriptions Subscription[]
+
+  @@unique([id, businessId])
+  @@index([businessId])
+  @@index([customerId])
+}
+
+model MonitoringConnection {
+  systemId   String      @id
+  system     SolarSystem @relation(fields: [systemId], references: [id], onDelete: Cascade)
+  tokenHash  String      @unique
+  observedAt DateTime?
+  snapshot   Json?
+}
+
+model MaintenancePlan {
+  id             String   @id @default(cuid())
+  businessId     String
+  business       Business @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  name           String
+  price          Decimal  @db.Decimal(10, 2)
+  currency       String   @default("USD")
+  intervalMonths Int
+  durationMonths Int
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  subscriptions Subscription[]
+
+  @@unique([id, businessId])
+  @@index([businessId])
+}
+
+model Subscription {
+  id            String             @id @default(cuid())
+  businessId    String
+  business      Business           @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  solarSystemId String
+  solarSystem   SolarSystem        @relation(fields: [solarSystemId, businessId], references: [id, businessId], onDelete: Restrict)
+  planId        String
+  plan          MaintenancePlan    @relation(fields: [planId, businessId], references: [id, businessId], onDelete: Restrict)
+  startDate     DateTime           @db.Date
+  endDate       DateTime           @db.Date
+  priceSnapshot Decimal            @db.Decimal(10, 2)
+  currency      String
+  status        SubscriptionStatus @default(ACTIVE)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  visits MaintenanceVisit[]
+
+  @@unique([id, businessId])
+  @@index([businessId])
+  @@index([endDate])
+}
+
+model MaintenanceVisit {
+  id                 String       @id @default(cuid())
+  businessId         String
+  business           Business     @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  subscriptionId     String
+  subscription       Subscription @relation(fields: [subscriptionId, businessId], references: [id, businessId], onDelete: Restrict)
+  sequenceNumber     Int
+  dueDate            DateTime     @db.Date
+  status             VisitStatus  @default(SCHEDULED)
+  technicianId       String?
+  technician         User?        @relation("TechnicianVisits", fields: [technicianId], references: [id], onDelete: Restrict)
+  startedAt          DateTime?
+  completedAt        DateTime?
+  summary            String? // the technician's findings, written when the visit is completed
+  recommendations    String? // advice for the customer, used by the report
+  technicianHiddenAt DateTime? // the technician removed this completed visit from their own Logs
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  checklistResults ChecklistResult[]
+  photos           VisitPhoto[]
+  reports          VisitReport[]
+
+  @@unique([subscriptionId, sequenceNumber]) // no duplicate generated visits
+  @@unique([id, businessId])
+  @@index([businessId, dueDate])
+  @@index([technicianId])
+}
+
+model ChecklistResult {
+  id         String           @id @default(cuid())
+  businessId String
+  business   Business         @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  visitId    String
+  visit      MaintenanceVisit @relation(fields: [visitId, businessId], references: [id, businessId], onDelete: Restrict)
+  itemKey    String
+  status     ChecklistStatus
+  notes      String?
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+
+  @@unique([visitId, itemKey])
+  @@index([businessId])
+}
+
+model VisitPhoto {
+  id          String           @id @default(cuid())
+  businessId  String
+  business    Business         @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  visitId     String
+  visit       MaintenanceVisit @relation(fields: [visitId, businessId], references: [id, businessId], onDelete: Restrict)
+  storageKey  String           @unique // key in storage, never a full URL
+  contentType String
+  sizeBytes   Int
+  createdAt   DateTime         @default(now())
+
+  @@index([businessId])
+  @@index([visitId])
+}
+
+model VisitReport {
+  id              String           @id @default(cuid())
+  businessId      String
+  business        Business         @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  visitId         String
+  visit           MaintenanceVisit @relation(fields: [visitId, businessId], references: [id, businessId], onDelete: Restrict)
+  version         Int              @default(1)
+  summary         String
+  recommendations String?
+  tokenHash       String           @unique // only the hash of the share token is stored
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  createdAt       DateTime         @default(now())
+
+  @@unique([visitId, version])
+  @@index([businessId])
+}
+
+// ---------- Optional Better Auth MCP / OAuth 2.1 tables ----------
+// Matches @better-auth/{mcp,oauth-provider} 1.7.22 and jwt().
+// No business records are moved or changed by this additive migration.
+model Jwks {
+  id         String    @id
+  publicKey  String
+  privateKey String
+  createdAt  DateTime
+  expiresAt  DateTime?
+  alg        String?
+  crv        String?
+
+  @@map("jwks")
+}
+
+model OauthClient {
+  id                               String                @id
+  clientId                         String                @unique
+  clientSecret                     String?
+  clientDiscoveryId                String?
+  disabled                         Boolean?              @default(false)
+  skipConsent                      Boolean?
+  enableEndSession                 Boolean?
+  subjectType                      String?
+  scopes                           String[]              @default([])
+  clientCredentialsScopes          String[]              @default([])
+  userId                           String?
+  user                             User?                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt                        DateTime?
+  updatedAt                        DateTime?
+  name                             String?
+  uri                              String?
+  icon                             String?
+  contacts                         String[]              @default([])
+  tos                              String?
+  policy                           String?
+  softwareId                       String?
+  softwareVersion                  String?
+  softwareStatement                String?
+  redirectUris                     String[]
+  postLogoutRedirectUris           String[]              @default([])
+  backchannelLogoutUri             String?
+  backchannelLogoutSessionRequired Boolean?
+  tokenEndpointAuthMethod          String?
+  applicationType                  String?
+  jwks                             String?
+  jwksUri                          String?
+  grantTypes                       String[]              @default([])
+  responseTypes                    String[]              @default([])
+  requirePKCE                      Boolean?
+  dpopBoundAccessTokens            Boolean?              @default(false)
+  referenceId                      String?
+  metadata                         Json?
+  resources                        OauthClientResource[]
+  accessTokens                     OauthAccessToken[]
+  refreshTokens                    OauthRefreshToken[]
+  consents                         OauthConsent[]
+
+  @@index([userId])
+  @@map("oauthClient")
+}
+
+model OauthResource {
+  id                            String                @id
+  identifier                    String                @unique
+  name                          String
+  accessTokenTtl                Int?
+  refreshTokenTtl               Int?
+  signingAlgorithm              String?
+  signingKeyId                  String?
+  allowedScopes                 String[]              @default([])
+  customClaims                  Json?
+  dpopBoundAccessTokensRequired Boolean?              @default(false)
+  disabled                      Boolean?              @default(false)
+  createdAt                     DateTime?
+  updatedAt                     DateTime?
+  policyVersion                 Int?                  @default(1)
+  metadata                      Json?
+  clients                       OauthClientResource[]
+
+  @@map("oauthResource")
+}
+
+model OauthClientResource {
+  id         String        @id
+  clientId   String
+  client     OauthClient   @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  resourceId String
+  resource   OauthResource @relation(fields: [resourceId], references: [identifier], onDelete: Cascade)
+  metadata   Json?
+  createdAt  DateTime?
+
+  @@unique([clientId, resourceId])
+  @@index([clientId])
+  @@index([resourceId])
+  @@map("oauthClientResource")
+}
+
+model OauthRefreshToken {
+  id                      String             @id
+  token                   String             @unique
+  clientId                String
+  client                  OauthClient        @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  sessionId               String?
+  session                 Session?           @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  userId                  String
+  user                    User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  referenceId             String?
+  authorizationCodeId     String?
+  resources               String[]           @default([])
+  requestedUserInfoClaims String[]           @default([])
+  expiresAt               DateTime
+  createdAt               DateTime
+  revoked                 DateTime?
+  rotatedAt               DateTime?
+  rotationReplayResponse  String?
+  rotationReplayExpiresAt DateTime?
+  authTime                DateTime?
+  confirmation            Json?
+  scopes                  String[]
+  accessTokens            OauthAccessToken[]
+
+  @@index([clientId])
+  @@index([sessionId])
+  @@index([userId])
+  @@index([authorizationCodeId])
+  @@map("oauthRefreshToken")
+}
+
+model OauthAccessToken {
+  id                      String             @id
+  token                   String             @unique
+  clientId                String
+  client                  OauthClient        @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  sessionId               String?
+  session                 Session?           @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  userId                  String?
+  user                    User?              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  referenceId             String?
+  authorizationCodeId     String?
+  resources               String[]           @default([])
+  requestedUserInfoClaims String[]           @default([])
+  refreshId               String?
+  refresh                 OauthRefreshToken? @relation(fields: [refreshId], references: [id], onDelete: Cascade)
+  expiresAt               DateTime
+  createdAt               DateTime
+  revoked                 DateTime?
+  confirmation            Json?
+  scopes                  String[]
+
+  @@index([clientId])
+  @@index([sessionId])
+  @@index([userId])
+  @@index([authorizationCodeId])
+  @@index([refreshId])
+  @@map("oauthAccessToken")
+}
+
+model OauthConsent {
+  id                      String      @id
+  clientId                String
+  client                  OauthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  userId                  String?
+  user                    User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  referenceId             String?
+  resources               String[]    @default([])
+  requestedUserInfoClaims String[]    @default([])
+  scopes                  String[]
+  createdAt               DateTime
+  updatedAt               DateTime
+
+  @@index([clientId])
+  @@index([userId])
+  @@map("oauthConsent")
+}
+
+model OauthClientAssertion {
+  id        String   @id
+  expiresAt DateTime
+
+  @@index([expiresAt])
+  @@map("oauthClientAssertion")
+}

@@ -1,0 +1,61 @@
+SolarCare equipment monitoring
+
+Connect one gateway to one customer's solar system. The gateway sends observations
+out to SolarCare. SolarCare cannot change inverter settings through this connection.
+
+Home Assistant bridge
+
+First verify that your local integration already displays a real reading from the
+correct inverter in Home Assistant. SmartESS on a phone alone does not provide
+Home Assistant sensors. Compatibility depends on the logger, inverter and protocol.
+
+Run the bridge from the SolarCare project on an always-on computer on the same
+network as Home Assistant, using Node 22 or later. Create a private file named
+.env.monitoring in the project directory. Replace the following placeholders:
+
+HA_URL=http://homeassistant.local:8123
+HA_TOKEN=<your local Home Assistant access token>
+HA_TIMESTAMP_ENTITY=sensor.your_inverter_device_sample_timestamp
+HA_PV_ENTITY=sensor.your_inverter_pv_power
+
+Choose the timestamp entity that reports the collector's actual acquisition time,
+including the time zone. Choose entities from the same device and update cycle.
+Use an account with access to the required entities. Keep both tokens private.
+
+Optional inputs are HA_LOAD_ENTITY (W or kW), HA_BATTERY_ENTITY (%), and HA_ALARMS.
+Map only binary sensors whose "on" state explicitly indicates the named fault.
+Example configuration using placeholder entity names:
+
+HA_ALARMS='[{"entity":"binary_sensor.your_inverter_fan_fault","component":"inverter","severity":"fault","message":"Cooling fan fault"}]'
+
+Run once to print a real sample locally:
+
+node --env-file=.env.monitoring scripts/monitor-home.mjs --once
+
+Compare the power and timestamp with your monitoring app. To publish readings,
+open Systems in SolarCare, find the correct system, and select Monitoring.
+An assigned technician can also pair it from an active visit. Create a token
+and add these lines to the same private file on the gateway:
+
+SOLARCARE_URL=<your HTTPS SolarCare origin, or http://localhost:3000 for a local test>
+SOLARCARE_GATEWAY_TOKEN=<token shown during pairing>
+
+Run continuously:
+
+node --env-file=.env.monitoring scripts/monitor-home.mjs
+
+The owner overview refreshes every 30 seconds. Readings older than 15 minutes
+are marked overdue. The bridge retries once a minute if its source is unavailable.
+An owner can disconnect the gateway from the same system and create a new token.
+
+Other compatible gateways
+
+POST a complete JSON snapshot to /api/monitoring/readings using HTTPS with
+Authorization: Bearer <system pairing token> and Content-Type: application/json.
+Use the device's observedAt timestamp in ISO 8601 with a time zone. Required
+status values are online, warning, fault, offline or unknown. Optional numbers
+are pvWatts, loadWatts and batteryPercent. Include alarms only if the source
+reports them. An empty array means no alarms were reported in this sample.
+Each alarm has component (inverter, panels, battery, wiring or other), severity
+(warning or fault), a message and an optional device code. Send all current
+alarms in each snapshot. Late and duplicate snapshots leave the newest intact.

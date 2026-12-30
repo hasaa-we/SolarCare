@@ -1,0 +1,22 @@
+import { LoginForm } from "@/components/auth/login-form";
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+
+export const metadata = { title: "Log in" };
+
+export default function LoginPage() {
+  return (
+    <Card className="rounded-[2rem] border border-[var(--auth-muted)]/20 bg-[var(--auth-card)] text-[var(--auth-text)] shadow-xl shadow-black/5 ring-0 [--card-spacing:--spacing(6)] sm:[--card-spacing:--spacing(8)]">
+      <CardHeader className="gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--auth-accent)]">Welcome back</p>
+          <Link href="/" className="group inline-flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs font-medium text-[var(--auth-muted)] transition-colors hover:bg-[var(--auth-panel)] hover:text-[var(--auth-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--auth-focus)]"><ArrowLeft className="size-3.5 transition-transform group-hover:-translate-x-0.5" aria-hidden="true" />Back to home</Link>
+        </div>
+        <CardTitle className="text-3xl font-semibold tracking-tight"><h1>Log in</h1></CardTitle>
+        <CardDescription className="leading-6 text-[var(--auth-muted)]">Your customers, visits, and maintenance plans. All in one place.</CardDescription>
+      </CardHeader>
+      <CardContent><LoginForm /></CardContent>
+    </Card>
+  );
+}
